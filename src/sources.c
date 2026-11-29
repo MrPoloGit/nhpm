@@ -609,9 +609,8 @@ const size_t BSRC_KNOWN_VERSION_COUNT =
  * toolchain -- each actually fetched and built, docs/version-errors.md
  * has the specific error. Distinct from simply having no recipe tried. */
 static const char *const BSRC_BROKEN_VERSIONS[] = {
-    "3.0.0", "3.0.1", "3.0.2", "3.0.3", "3.0.4", "3.0.5", "3.0.6", "3.0.7", "3.0.8",
-    "3.0.9", "3.0.10", "3.1.0", "3.1.1", "3.1.2", "3.1.3", "3.2.0", "3.2.1", "3.2.2",
-    "3.2.3", "3.3.0",
+    "3.0.0",  "3.0.1", "3.0.2", "3.0.3", "3.0.4", "3.0.5", "3.0.6", "3.0.7", "3.0.8", "3.0.9",
+    "3.0.10", "3.1.0", "3.1.1", "3.1.2", "3.1.3", "3.2.0", "3.2.1", "3.2.2", "3.2.3", "3.3.0",
 };
 
 bool bsrc_known_broken(const char *version)

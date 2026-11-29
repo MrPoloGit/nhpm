@@ -52,7 +52,7 @@ static src_sort_col g_sort_col = SRC_SORT_NONE;
 static bool g_sort_desc = false;
 
 static const char *const SRC_SORT_NAMES[SRC_SORT_COUNT] = {"none", "version", "downloaded",
-                                                            "instances"};
+                                                           "instances"};
 
 /* docs/features.md 10.7: `src_sort` in ui-state, written after s/S, not
  * on every filter keystroke -- same reasoning as scr_db.c's db_sort. */
@@ -493,7 +493,7 @@ static bool known_download_progress(void *user_data, double done_bytes, double t
  * conflict flow like do_add_folder()/do_add_tarball()/do_add_git().
  * `*out_version` is set on NHP_OK, for the caller to free. */
 static nhp_err download_known_entry(ui_app *app, const bsrc_known_version *entry,
-                                     char **out_version)
+                                    char **out_version)
 {
     *out_version = NULL;
     const char *verb = (entry->kind == BSRC_KNOWN_TARBALL) ? "downloading" : "cloning";

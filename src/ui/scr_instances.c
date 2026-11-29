@@ -46,7 +46,7 @@ static inst_sort_col g_sort_col = INST_SORT_NONE;
 static bool g_sort_desc = false;
 
 static const char *const INST_SORT_NAMES[INST_SORT_COUNT] = {"none", "name", "last-played",
-                                                              "created", "version"};
+                                                             "created", "version"};
 
 /* Two more real filters besides "/" above: which build status to show,
  * and which base version. Session-only, same as "/" -- not persisted
@@ -60,7 +60,7 @@ typedef enum built_filter {
 } built_filter;
 
 static const char *const BUILT_FILTER_NAMES[BUILT_FILTER_COUNT] = {"all", "not built",
-                                                                    "out of date", "built"};
+                                                                   "out of date", "built"};
 
 static built_filter g_built_filter = BUILT_FILTER_ALL;
 static char g_version_filter[32] = ""; /* "" = no filter (every version) */
@@ -587,9 +587,8 @@ static void do_new_managed(ui_app *app, const char *name)
         src_broken[i] = bsrc_known_broken(srcs[i].version);
     }
     size_t src_index = 0;
-    bool picked_source =
-        ui_show_popup_menu(app, "Base source", src_options, src_count, src_broken, &src_index,
-                           draw);
+    bool picked_source = ui_show_popup_menu(app, "Base source", src_options, src_count, src_broken,
+                                            &src_index, draw);
     free(src_options);
     free(src_broken);
     if (!picked_source) {
@@ -627,8 +626,7 @@ static void do_new(ui_app *app)
     size_t kind_index = 0;
     bool picked_kind =
         ui_show_popup_menu(app, "Kind", KIND_OPTIONS,
-                           sizeof(KIND_OPTIONS) / sizeof(KIND_OPTIONS[0]), NULL, &kind_index,
-                           draw);
+                           sizeof(KIND_OPTIONS) / sizeof(KIND_OPTIONS[0]), NULL, &kind_index, draw);
     bool linked = picked_kind && kind_index == 1;
 
     if (linked) {
