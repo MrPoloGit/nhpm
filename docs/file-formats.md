@@ -88,6 +88,8 @@ active_instance = 367-colorful
 last_screen     = p              # a screen's nav_letter, not its name
 db_filter       = v:3.6
 db_sort         = rating:desc
+src_sort        = instances:desc
+inst_sort       = created:desc
 ```
 
 **`index.tsv`** (tabs, newlines and backslashes inside fields escaped as `\t`, `\n`, `\\`):

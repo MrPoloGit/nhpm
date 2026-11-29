@@ -186,7 +186,11 @@ screens only) can move up to right after M4.
 3. **Supported NetHack versions:** vanilla 3.4.3 and 3.6.x first, where essentially every
    real patch in the Database targets. The 3.7 line never had its own release; it shipped
    directly as 5.0.0, which no patch targets yet, so supporting it is future work once
-   patches for it exist.
+   patches for it exist. The known-version catalog (features.md section 9.2) goes wider
+   than this -- every 3.0.x-3.6.x release nethack.org's archive lists -- since getting a
+   base source registered is useful on its own (building and diffing against it, say) even
+   for a version the Database has no patches for; it stops at 3.0.0 because older releases
+   (Hack-1.0..2.3e) predate ANSI C and are unlikely to build with a current toolchain.
 4. **Generated patch format:** unified diff applied with `-p1` (the common modern choice).
    A `-p0` option could be added later to match older Patch Database patches, which often
    use `-p0` or context diffs.

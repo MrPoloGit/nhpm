@@ -5,6 +5,7 @@
 #include "proc.h"
 #include "sources.h"
 #include "util.h"
+#include "version.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -281,6 +282,52 @@ static void test_list_and_remove(void)
     });
 }
 
+/* No network: checks the catalog's own shape, not that the URLs/tags are
+ * still live (bsrc_add_from_git() itself needs the real network, see the
+ * file header, and the same is true of actually downloading a tarball). */
+static void test_known_versions_catalog(void)
+{
+    CHECK(BSRC_KNOWN_VERSION_COUNT >= 34);
+
+    for (size_t i = 0; i < BSRC_KNOWN_VERSION_COUNT; i++) {
+        const bsrc_known_version *e = &BSRC_KNOWN_VERSIONS[i];
+
+        ver_version v;
+        CHECK(ver_parse(e->version, &v) == NHP_OK);
+        CHECK(!v.is_variant);
+        CHECK(v.major >= 0 && v.minor >= 0 && v.patch >= 0);
+        ver_free(&v);
+
+        if (e->kind == BSRC_KNOWN_TARBALL) {
+            static const char prefix[] = "https://www.nethack.org/download/";
+            CHECK(strncmp(e->location, prefix, strlen(prefix)) == 0);
+        } else {
+            CHECK(strstr(e->location, e->version) != NULL ||
+                  strstr(e->location, "Released") != NULL);
+        }
+
+        for (size_t j = 0; j < i; j++) {
+            CHECK(!str_eq(e->version, BSRC_KNOWN_VERSIONS[j].version));
+        }
+    }
+}
+
+/* Spot-checks bsrc_known_broken() (version-errors.md): still-valid,
+ * downloadable sources just not buildable with any recipe, bracketing
+ * every boundary version-errors.md names. */
+static void test_known_broken(void)
+{
+    CHECK(bsrc_known_broken("3.0.0"));
+    CHECK(bsrc_known_broken("3.1.3"));
+    CHECK(bsrc_known_broken("3.2.2"));
+    CHECK(bsrc_known_broken("3.3.0"));
+    CHECK(!bsrc_known_broken("3.3.1"));
+    CHECK(!bsrc_known_broken("3.4.3"));
+    CHECK(!bsrc_known_broken("3.6.7"));
+    CHECK(!bsrc_known_broken("5.0.0"));
+    CHECK(!bsrc_known_broken("nonsense"));
+}
+
 int main(void)
 {
     test_add_from_folder();
@@ -290,6 +337,8 @@ int main(void)
     test_add_from_tarball_rejects_unsafe_paths();
     test_find_and_remove_missing();
     test_list_and_remove();
+    test_known_versions_catalog();
+    test_known_broken();
 
     if (failures == 0) {
         (void)printf("ok: all sources tests passed\n");

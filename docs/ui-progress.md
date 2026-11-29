@@ -115,12 +115,43 @@ screen below).
       unlike Patches there's no ambiguity in hiding rows. `g_visible` (pointers into the real
       `g_instances`) is what every action actually reads/writes by selection now, not the raw
       array directly, so removing/renaming the selected row still touches the right instance
+- [x] `s`/`S` sort (13.9's common next-column/reverse): name, last played, created, or
+      version (numeric, like Sources' own version sort); never-played always sorts last.
+      Persisted as `inst_sort`, same shape as `db_sort`/`src_sort`
+- [x] `v` filters to one base version (popup, built from the versions actually in use, "All
+      versions" to clear it); `b` cycles a built-status filter (all/not built/out of
+      date/built). Both AND with `/`'s own filter; neither is persisted, session-only like
+      Sources' own filter
 - [x] `n` New: popups for name, Managed/Linked kind, then (Managed) base source version or
       (Linked) folder, then build recipe (Esc there defaults to "custom"); the new instance
       becomes active immediately (same as pressing Enter on it), so the next patch/build/play
       action applies to it. Was a separate manual step at first -- easy to silently apply a
       patch to whatever instance was already active instead of the one just created, so it
       moved here on request. Same change in the CLI's `inst new`/`inst link`
+- [x] The "Base source" popup now lists by version (`cmp_versions()`, numeric, same as the
+      `v` filter above) instead of `bsrc_list()`'s own arbitrary directory order, and
+      `ui_show_popup_menu()` itself (widgets.c) now scrolls via `ui_list` once a list
+      outgrows the window -- both needed once the known-versions catalog (9.2) reached 34
+      entries. The build-recipe popup right after it (Managed and Linked both) now orders
+      `RECIPE_OPTIONS` with `suggest_recipe()`'s best match for the chosen/linked version
+      first, so Enter alone picks it; Linked reads the version from the folder's own
+      `include/patchlevel.h` first, same as `bsrc_add_from_folder()` does
+- [x] `ui_show_popup_menu()` grew an optional `marked` parameter (size `count`, or `NULL`):
+      true colors that row's text red, unselected. The "Base source" popup passes
+      `bsrc_known_broken()` per option through it, so a known-broken version (same red as
+      Sources'/Instances' own Version column) is visible before picking it, not just after.
+      Every other caller (`pick_recipe()`, the Kind/filter-by-version popups, ui.c's conflict
+      dialog) passes `NULL` -- unchanged
+- [x] `suggest_recipe()`'s `nethack-3.4-unix` range was widened from exact 3.4.3 to
+      3.3.1-3.4.3 after actually fetching and building each of 3.3.1/3.4.0/3.4.1/3.4.2/3.6.0
+      with their recipe's exact commands and confirming a working `<install_dir>/games/
+      nethack` (not full character-creation playtests, unlike 3.4.3/3.6.7/5.0.0 -- 10.6 marks
+      the difference). The rest of 3.0.x-3.3.x stays on `custom`: each fails its own way
+      against a modern toolchain, written up in `version-errors.md`
+- [x] The Version column shows red for a `bsrc_known_broken()` instance (sources.c/.h, the
+      same 3.0.x-3.2.x/3.3.0 list `suggest_recipe()` already treats as `custom`-only) --
+      `draw_row()` now draws name/version/the rest as separate pieces (name has no max width,
+      unlike Sources' own fixed-width split) so only the version piece colors
 - [x] `c` Clone (prompts new name, y/N copy-saves)
 - [x] `r` Rename (keeps the active-instance pointer following a renamed active instance)
 - [x] `x` Delete (confirms, then y/N keep-saves)
@@ -279,13 +310,16 @@ screen below).
       Both verified end to end against their real sources (character creation through `#quit`)
 
 **F7 Sources** -- done
-- [x] `n` Known versions popup (`ui_show_popup_menu()`): a small, hand-verified catalog
-      (`BSRC_KNOWN_VERSIONS` in sources.c/.h) of real NetHack releases; picking one
-      downloads/extracts a tarball or clones a git tag and registers it as a base source in
-      one step. Currently 3.4.3 (tarball), 3.6.7 (git tag), and 5.0.0 (git tag,
-      `NetHack-5.0.0_Released`). Every entry has actually been fetched and confirmed to
-      produce a buildable source tree, with the matching recipe (10.6). Not unit tested (no
-      network in CI, docs/testing.md 17.1); exercised manually instead
+- [x] `n` Known versions popup (`ui_show_popup_checklist()`): a hand-verified catalog
+      (`BSRC_KNOWN_VERSIONS` in sources.c/.h, every 3.0.x-3.6.x release plus 5.0.0, 34 entries)
+      of real NetHack releases. Space ticks as many as wanted, Enter downloads/extracts a
+      tarball or clones a git tag for each ticked one in turn, registering each as a base
+      source; a combined "added X, Y; could not add Z: ..." status covers the whole batch.
+      Stops early if a download is canceled (Esc) or the app is quit (`q`) mid-download,
+      rather than continuing through the rest of the ticked list. Every catalog entry has
+      actually been fetched and confirmed to produce a buildable source tree, with the
+      matching recipe (10.6). Not unit tested (no network in CI, docs/testing.md 17.1);
+      exercised manually instead
 - [x] `a`/`t`/`g` (add from folder/tarball/git, a path or tag you already have) remain the
       manual fallback for anything not in the known-versions catalog. Their path/tag/
       version-hint entry uses `ui_show_popup_input()`
@@ -294,6 +328,13 @@ screen below).
 - [x] "DL" column: a Y/N sanity glyph for whether `tree/` actually looks like a NetHack source
       rather than a stub (checks for more than just `include/patchlevel.h`, which every base
       source has regardless). Not a backend fact, just a glyph for this screen
+- [x] Version column shows red for a `bsrc_known_broken()` entry -- split out of the combined
+      version+origin string `draw_row()` used to draw as one piece, same reasoning as
+      Instances' own split (F2 above)
+- [x] `ui_show_popup_checklist()` grew the same optional `marked` parameter as
+      `ui_show_popup_menu()` (F2 above): the known-versions checklist (`n` above) passes
+      `bsrc_known_broken()` per entry through it, so the warning shows while picking which
+      versions to download, not only afterward in the Version column once they're sources
 - [x] `a` add from folder / `t` add from tarball, both prompting path then an optional version
       hint (blank reads `include/patchlevel.h`, section 9.3)
 - [x] `g` add from a git tag (`bsrc_add_from_git()`)
@@ -311,6 +352,9 @@ screen below).
 - [x] `/` search (version/origin, plain words, all must match): a true filter like Database/
       Library/Instances. No `n`/`N` next-match aliases -- `n` is already Known version here,
       and there's no second free letter left to pair with it
+- [x] `s`/`S` sort (13.9's common "next sort column/reverse"): version (numeric, not
+      lexical -- `3.0.10` after `3.0.9`), downloaded (`added`, ISO 8601 sorts as plain text),
+      or instance count, persisted as `src_sort` the same way Database's own `db_sort` is
 
 **Changes dialog** (`scr_changes.c`, docs/features.md 12.5) -- done, opened by `w` on Patches
 or `m` on Library

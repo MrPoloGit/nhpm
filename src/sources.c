@@ -565,14 +565,65 @@ nhp_err bsrc_remove(const char *version)
 
 /* Hand-verified, not guessed: each entry was actually fetched and checked
  * (a real, buildable source tree, not a redirect/404/stub) before being
- * added. Add a row only once verified the same way (see sources.h). */
+ * added. Add a row the same way (see sources.h; nhpm-plan.md decision 3). */
 const bsrc_known_version BSRC_KNOWN_VERSIONS[] = {
+    {"3.0.0", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.0/nethack-3.0.0.tgz"},
+    {"3.0.1", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.1/nethack-3.0.1.tgz"},
+    {"3.0.2", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.2/nethack-3.0.2.tgz"},
+    {"3.0.3", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.3/nethack-3.0.3.tgz"},
+    {"3.0.4", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.4/nethack-3.0.4.tgz"},
+    {"3.0.5", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.5/nethack-3.0.5.tgz"},
+    {"3.0.6", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.6/nethack-3.0.6.tgz"},
+    {"3.0.7", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.7/nethack-3.0.7.tgz"},
+    {"3.0.8", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.8/nethack-3.0.8.tgz"},
+    {"3.0.9", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.9/nethack-3.0.9.tgz"},
+    {"3.0.10", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.0.10/nethack-3.0.10.tgz"},
+    {"3.1.0", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.1.0/NetHack-3.1.0.tgz"},
+    {"3.1.1", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.1.1/NetHack-3.1.1.tgz"},
+    {"3.1.2", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.1.2/NetHack-3.1.2.tgz"},
+    {"3.1.3", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.1.3/nethack3.1.3.tar.gz"},
+    {"3.2.0", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.2.0/nethack-3.2.0.tar.gz"},
+    {"3.2.1", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.2.1/nethack-3.2.1.tar.gz"},
+    {"3.2.2", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.2.2/nethack-3.2.2.tar.gz"},
+    {"3.2.3", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.2.3/nethack-3.2.3.tgz"},
+    {"3.3.0", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.3.0/nethack-330.tgz"},
+    {"3.3.1", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.3.1/nethack-331.tgz"},
+    {"3.4.0", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.4.0/nethack-340.tgz"},
+    {"3.4.1", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.4.1/nethack-341.tgz"},
+    {"3.4.2", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.4.2/nethack-342.tgz"},
     {"3.4.3", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.4.3/nethack-343-src.tgz"},
+    {"3.6.0", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.0/nethack-360-src.tgz"},
+    {"3.6.1", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.1/nethack-361-src.tgz"},
+    {"3.6.2", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.2/nethack-362-src.tgz"},
+    {"3.6.3", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.3/nethack-363-src.tgz"},
+    {"3.6.4", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.4/nethack-364-src.tgz"},
+    {"3.6.5", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.5/nethack-365-src.tgz"},
+    {"3.6.6", BSRC_KNOWN_TARBALL, "https://www.nethack.org/download/3.6.6/nethack-366-src.tgz"},
     {"3.6.7", BSRC_KNOWN_GIT, "NetHack-3.6.7_Released"},
     {"5.0.0", BSRC_KNOWN_GIT, "NetHack-5.0.0_Released"},
 };
 const size_t BSRC_KNOWN_VERSION_COUNT =
     sizeof(BSRC_KNOWN_VERSIONS) / sizeof(BSRC_KNOWN_VERSIONS[0]);
+
+/* Hand-confirmed not to build with any built-in recipe on a modern
+ * toolchain -- each actually fetched and built, docs/version-errors.md
+ * has the specific error. Distinct from simply having no recipe tried. */
+static const char *const BSRC_BROKEN_VERSIONS[] = {
+    "3.0.0", "3.0.1", "3.0.2", "3.0.3", "3.0.4", "3.0.5", "3.0.6", "3.0.7", "3.0.8",
+    "3.0.9", "3.0.10", "3.1.0", "3.1.1", "3.1.2", "3.1.3", "3.2.0", "3.2.1", "3.2.2",
+    "3.2.3", "3.3.0",
+};
+
+bool bsrc_known_broken(const char *version)
+{
+    size_t count = sizeof(BSRC_BROKEN_VERSIONS) / sizeof(BSRC_BROKEN_VERSIONS[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (str_eq(version, BSRC_BROKEN_VERSIONS[i])) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* A NetHack source tarball is a few MB (3.4.3's own is under 4); this
  * leaves generous headroom without being unbounded (docs/security.md:

@@ -6,6 +6,7 @@
 
 #include "instance.h"
 #include "sources.h"
+#include "version.h"
 #include "widgets.h"
 
 #include <curses.h>
@@ -36,6 +37,117 @@ static char g_action_status[256] = "";
 static inst_instance *g_instances = NULL;
 static size_t g_inst_count = 0;
 
+/* Sort columns for this list (13.9's common "s/S next sort column/
+ * reverse", same shape as scr_db.c's db_sort_col). NONE is first so the
+ * default view stays in bsrc_list()'s own directory order. */
+typedef enum src_sort_col {
+    SRC_SORT_NONE = 0,
+    SRC_SORT_VERSION,
+    SRC_SORT_DOWNLOADED,
+    SRC_SORT_INSTANCES,
+    SRC_SORT_COUNT
+} src_sort_col;
+
+static src_sort_col g_sort_col = SRC_SORT_NONE;
+static bool g_sort_desc = false;
+
+static const char *const SRC_SORT_NAMES[SRC_SORT_COUNT] = {"none", "version", "downloaded",
+                                                            "instances"};
+
+/* docs/features.md 10.7: `src_sort` in ui-state, written after s/S, not
+ * on every filter keystroke -- same reasoning as scr_db.c's db_sort. */
+static void save_sort_state(void)
+{
+    char value[32];
+    (void)snprintf(value, sizeof(value), "%s:%s", SRC_SORT_NAMES[g_sort_col],
+                   g_sort_desc ? "desc" : "asc");
+    (void)cfg_set_ui_state("src_sort", value);
+}
+
+/* Loaded once per process, same restore-once shape as scr_db.c -- so
+ * re-entering the screen later keeps whatever the user set this session. */
+static void restore_sort_state_once(void)
+{
+    static bool restored = false;
+    if (restored) {
+        return;
+    }
+    restored = true;
+
+    char *sort = cfg_get_ui_state("src_sort");
+    if (sort == NULL) {
+        return;
+    }
+    char *colon = strchr(sort, ':');
+    if (colon != NULL) {
+        *colon = '\0';
+        g_sort_desc = str_eq(colon + 1, "desc");
+    }
+    for (size_t i = 0; i < SRC_SORT_COUNT; i++) {
+        if (str_eq(sort, SRC_SORT_NAMES[i])) {
+            g_sort_col = (src_sort_col)i;
+            break;
+        }
+    }
+    free(sort);
+}
+
+static size_t usage_count(const char *version);
+
+/* Numeric when both sides parse as a real NetHack version (major >= 0);
+ * falls back to a plain text compare for a variant's non-N.N.N string
+ * (9.3), e.g. one entered by hand as a version_hint. */
+static int cmp_versions(const char *a, const char *b)
+{
+    ver_version va;
+    ver_version vb;
+    (void)ver_parse(a, &va);
+    (void)ver_parse(b, &vb);
+    int cmp;
+    if (va.major < 0 || vb.major < 0) {
+        cmp = strcasecmp(a, b);
+    } else if (va.major != vb.major) {
+        cmp = (va.major < vb.major) ? -1 : 1;
+    } else if (va.minor != vb.minor) {
+        cmp = (va.minor < vb.minor) ? -1 : 1;
+    } else {
+        cmp = (va.patch < vb.patch) ? -1 : (va.patch > vb.patch ? 1 : 0);
+    }
+    ver_free(&va);
+    ver_free(&vb);
+    return cmp;
+}
+
+/* qsort() comparator for g_visible, keyed by g_sort_col/g_sort_desc (same
+ * shape as scr_db.c's cmp_entries). SRC_SORT_NONE is never passed to
+ * qsort() -- recompute_visible() skips the call entirely. */
+static int cmp_sources(const void *a, const void *b)
+{
+    const bsrc_source *const *pa = a;
+    const bsrc_source *const *pb = b;
+    const bsrc_source *sa = *pa;
+    const bsrc_source *sb = *pb;
+    int cmp = 0;
+    switch (g_sort_col) {
+        case SRC_SORT_VERSION:
+            cmp = cmp_versions(sa->version, sb->version);
+            break;
+        case SRC_SORT_DOWNLOADED:
+            /* ISO 8601 UTC (file-formats.md section 4) sorts correctly as plain text. */
+            cmp = strcmp(sa->added, sb->added);
+            break;
+        case SRC_SORT_INSTANCES: {
+            long na = (long)usage_count(sa->version);
+            long nb = (long)usage_count(sb->version);
+            cmp = (na < nb) ? -1 : (na > nb ? 1 : 0);
+            break;
+        }
+        default:
+            break;
+    }
+    return g_sort_desc ? -cmp : cmp;
+}
+
 /* Rebuilds g_visible from g_sources against g_filter (version + origin,
  * plain-words-all-must-match). Keeps the same entry selected if it's
  * still visible, instead of snapping to the top on every keystroke. */
@@ -55,6 +167,9 @@ static void recompute_visible(void)
         if (str_matches_all_words(g_filter, fields, 2)) {
             g_visible[g_visible_count++] = &g_sources[i];
         }
+    }
+    if (g_sort_col != SRC_SORT_NONE && g_visible_count > 1) {
+        qsort(g_visible, g_visible_count, sizeof(*g_visible), cmp_sources);
     }
     ui_list_init(&g_list);
     if (kept != NULL) {
@@ -87,6 +202,7 @@ static void reload(void)
 static void enter(ui_app *app)
 {
     (void)app;
+    restore_sort_state_once();
     reload();
 }
 
@@ -183,6 +299,7 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
     const ui_app *app = user_data;
     const bsrc_source *src = g_visible[index];
     bool downloaded = looks_downloaded(src->version);
+    bool broken = bsrc_known_broken(src->version);
 
     buf origin_buf;
     buf_init(&origin_buf);
@@ -190,12 +307,15 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
     char *origin_text = buf_take(&origin_buf);
 
     /* version(9) + " " + origin(40) + " " = 51 columns, so the glyph
-     * lands at column 52 -- drawn separately so only it gets colored,
-     * same split scr_db.c/scr_library.c/scr_patches.c use for their Mk. */
-    buf left;
-    buf_init(&left);
-    buf_append_fmt(&left, "%-9.9s %-40.40s ", src->version, origin_text);
-    char *left_text = buf_take(&left);
+     * lands at column 52; version drawn apart so only it colors red for
+     * a known-broken one, same split every screen's glyph column uses. */
+    char version_text[16];
+    (void)snprintf(version_text, sizeof(version_text), "%-9.9s", src->version);
+
+    buf rest;
+    buf_init(&rest);
+    buf_append_fmt(&rest, " %-40.40s ", origin_text);
+    char *rest_text = buf_take(&rest);
 
     buf right;
     buf_init(&right);
@@ -207,7 +327,16 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
     if (selected) {
         (void)wattron(win, A_REVERSE);
     }
-    (void)mvwaddnstr(win, y, 1, left_text, width);
+    if (colorize && broken) {
+        (void)wattron(win, COLOR_PAIR(UI_COLOR_ERROR));
+    }
+    (void)mvwaddnstr(win, y, 1, version_text, width);
+    if (colorize && broken) {
+        (void)wattroff(win, COLOR_PAIR(UI_COLOR_ERROR));
+    }
+    if (width > 9) {
+        (void)mvwaddnstr(win, y, 10, rest_text, width - 9);
+    }
     if (colorize) {
         (void)wattron(win, COLOR_PAIR(downloaded ? UI_COLOR_OK : UI_COLOR_ERROR));
     }
@@ -221,7 +350,7 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
     if (selected) {
         (void)wattroff(win, A_REVERSE);
     }
-    free(left_text);
+    free(rest_text);
     free(right_text);
     free(origin_text);
 }
@@ -283,6 +412,12 @@ static void draw(ui_app *app)
 
     draw_details(app);
 
+    char state[48] = "";
+    if (g_sort_col != SRC_SORT_NONE) {
+        (void)snprintf(state, sizeof(state), ", sorted by %s %s", SRC_SORT_NAMES[g_sort_col],
+                       g_sort_desc ? "desc" : "asc");
+    }
+
     if (g_action_status[0] != '\0') {
         ui_set_status(app, "%s", g_action_status);
     } else if (g_count == 0) {
@@ -290,10 +425,10 @@ static void draw(ui_app *app)
     } else if (g_visible_count == 0) {
         ui_set_status(app, "no base source matches \"%s\"", g_filter);
     } else if (g_filter[0] != '\0') {
-        ui_set_status(app, "%zu of %zu base source%s, filtered", g_visible_count, g_count,
-                      g_count == 1 ? "" : "s");
+        ui_set_status(app, "%zu of %zu base source%s, filtered%s", g_visible_count, g_count,
+                      g_count == 1 ? "" : "s", state);
     } else {
-        ui_set_status(app, "%zu base source%s", g_count, g_count == 1 ? "" : "s");
+        ui_set_status(app, "%zu base source%s%s", g_count, g_count == 1 ? "" : "s", state);
     }
 }
 
@@ -354,39 +489,15 @@ static bool known_download_progress(void *user_data, double done_bytes, double t
     return false;
 }
 
-static void do_pick_known_version(ui_app *app)
+/* Downloads/clones one known-version entry, offering a replace-on-
+ * conflict flow like do_add_folder()/do_add_tarball()/do_add_git().
+ * `*out_version` is set on NHP_OK, for the caller to free. */
+static nhp_err download_known_entry(ui_app *app, const bsrc_known_version *entry,
+                                     char **out_version)
 {
-    char **labels = malloc(BSRC_KNOWN_VERSION_COUNT * sizeof(*labels));
-    if (labels == NULL) {
-        set_action_status(app, "out of memory");
-        return;
-    }
-    for (size_t i = 0; i < BSRC_KNOWN_VERSION_COUNT; i++) {
-        const bsrc_known_version *e = &BSRC_KNOWN_VERSIONS[i];
-        buf line;
-        buf_init(&line);
-        buf_append_fmt(&line, "%-9.9s %-9s %s", e->version,
-                       e->kind == BSRC_KNOWN_TARBALL ? "tarball" : "github", e->location);
-        labels[i] = buf_take(&line);
-    }
-
-    size_t index = 0;
-    bool picked = ui_show_popup_menu(app, "Known versions", (const char *const *)labels,
-                                     BSRC_KNOWN_VERSION_COUNT, &index, draw);
-    for (size_t i = 0; i < BSRC_KNOWN_VERSION_COUNT; i++) {
-        free(labels[i]);
-    }
-    free(labels);
-    if (!picked) {
-        return;
-    }
-
-    const bsrc_known_version *entry = &BSRC_KNOWN_VERSIONS[index];
-    if (entry->kind == BSRC_KNOWN_TARBALL) {
-        ui_set_status(app, "downloading %s...", entry->version);
-    } else {
-        ui_set_status(app, "cloning %s...", entry->version);
-    }
+    *out_version = NULL;
+    const char *verb = (entry->kind == BSRC_KNOWN_TARBALL) ? "downloading" : "cloning";
+    ui_set_status(app, "%s %s...", verb, entry->version);
     ui_flush_status(app);
 
     char *version = NULL;
@@ -398,19 +509,111 @@ static void do_pick_known_version(ui_app *app)
             nhp_err rm_err = bsrc_remove(version);
             free(version);
             version = NULL;
-            err = (rm_err == NHP_OK) ? bsrc_add_known(entry, known_download_progress, app, &version)
-                                     : rm_err;
+            if (rm_err == NHP_OK) {
+                ui_set_status(app, "%s %s...", verb, entry->version);
+                ui_flush_status(app);
+                err = bsrc_add_known(entry, known_download_progress, app, &version);
+            } else {
+                err = rm_err;
+            }
         }
     }
-    if (err == NHP_OK) {
-        set_action_status(app, "added base source %s", version);
-        reload();
-    } else if (err == NHP_ECANCELED) {
-        set_action_status(app, "canceled adding %s", entry->version);
-    } else {
-        set_action_status(app, "could not add %s: %s", entry->version, err_get());
+    *out_version = version;
+    return err;
+}
+
+/* Downloads every entry `checked` marks, stopping early on
+ * NHP_ECANCELED (Esc on one, or 'q' quitting). Reports a combined
+ * summary and reloads if anything was actually added. */
+static void download_checked_known_versions(ui_app *app, const bool *checked)
+{
+    buf added_buf;
+    buf_init(&added_buf);
+    buf failed_buf;
+    buf_init(&failed_buf);
+    size_t added_count = 0;
+    bool canceled = false;
+
+    for (size_t i = 0; i < BSRC_KNOWN_VERSION_COUNT && !canceled; i++) {
+        if (!checked[i]) {
+            continue;
+        }
+        const bsrc_known_version *entry = &BSRC_KNOWN_VERSIONS[i];
+        char *version = NULL;
+        nhp_err err = download_known_entry(app, entry, &version);
+        if (err == NHP_OK) {
+            (void)buf_append_fmt(&added_buf, "%s%s", added_count > 0 ? ", " : "", version);
+            added_count++;
+        } else if (err == NHP_ECANCELED) {
+            canceled = true;
+        } else {
+            (void)buf_append_fmt(&failed_buf, "%s%s (%s)", failed_buf.len > 0 ? "; " : "",
+                                 entry->version, err_get());
+        }
+        free(version);
     }
-    free(version);
+
+    char *added_text = buf_take(&added_buf);
+    char *failed_text = buf_take(&failed_buf);
+    if (added_count == 0 && failed_text[0] == '\0') {
+        set_action_status(app, "%s", canceled ? "canceled" : "nothing selected");
+    } else if (failed_text[0] == '\0') {
+        set_action_status(app, "added %s%s", added_text, canceled ? " (stopped early)" : "");
+    } else if (added_count == 0) {
+        set_action_status(app, "could not add: %s", failed_text);
+    } else {
+        set_action_status(app, "added %s; could not add: %s", added_text, failed_text);
+    }
+    free(added_text);
+    free(failed_text);
+    if (added_count > 0) {
+        reload();
+    }
+}
+
+/* 'n': Space ticks as many known versions as wanted, Enter downloads
+ * every ticked one (download_checked_known_versions() above). */
+static void do_pick_known_version(ui_app *app)
+{
+    char **labels = malloc(BSRC_KNOWN_VERSION_COUNT * sizeof(*labels));
+    if (labels == NULL) {
+        set_action_status(app, "out of memory");
+        return;
+    }
+    bool *checked = calloc(BSRC_KNOWN_VERSION_COUNT, sizeof(*checked));
+    if (checked == NULL) {
+        free(labels);
+        set_action_status(app, "out of memory");
+        return;
+    }
+    bool *broken = malloc(BSRC_KNOWN_VERSION_COUNT * sizeof(*broken));
+    if (broken == NULL) {
+        free(labels);
+        free(checked);
+        set_action_status(app, "out of memory");
+        return;
+    }
+    for (size_t i = 0; i < BSRC_KNOWN_VERSION_COUNT; i++) {
+        const bsrc_known_version *e = &BSRC_KNOWN_VERSIONS[i];
+        buf line;
+        buf_init(&line);
+        buf_append_fmt(&line, "%-9.9s %-9s %s", e->version,
+                       e->kind == BSRC_KNOWN_TARBALL ? "tarball" : "github", e->location);
+        labels[i] = buf_take(&line);
+        broken[i] = bsrc_known_broken(e->version);
+    }
+
+    bool picked = ui_show_popup_checklist(app, "Known versions", (const char *const *)labels,
+                                          BSRC_KNOWN_VERSION_COUNT, broken, checked, draw);
+    for (size_t i = 0; i < BSRC_KNOWN_VERSION_COUNT; i++) {
+        free(labels[i]);
+    }
+    free(labels);
+    free(broken);
+    if (picked) {
+        download_checked_known_versions(app, checked);
+    }
+    free(checked);
 }
 
 static void do_add_folder(ui_app *app)
@@ -613,6 +816,18 @@ static bool handle_key(ui_app *app, wint_t ch)
         ui_list_move(&g_list, (int)g_visible_count, g_visible_count, visible);
         return true;
     }
+    if (ch == L's') {
+        g_sort_col = (src_sort_col)((g_sort_col + 1) % SRC_SORT_COUNT);
+        recompute_visible();
+        save_sort_state();
+        return true;
+    }
+    if (ch == L'S') {
+        g_sort_desc = !g_sort_desc;
+        recompute_visible();
+        save_sort_state();
+        return true;
+    }
     if (ch == L'n') {
         do_pick_known_version(app);
         return true;
@@ -640,7 +855,7 @@ const ui_screen scr_sources = {
     .name = "Sources",
     .nav_letter = 's',
     .key_bar = "Tab/Left menu  n Known version  a Add folder  t Add tarball  g Add git tag  "
-               "x Remove  / Search",
+               "x Remove  / Search  s/S Sort",
     .enter = enter,
     .leave = leave,
     .draw = draw,

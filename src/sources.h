@@ -59,7 +59,7 @@ nhp_err bsrc_remove(const char *version);
 
 /* ---- known versions: a hand-verified catalog of download URLs/git
  * tags (9.2), separate from the manual add-from-folder/tarball/git flow.
- * Deliberately short -- extending it means verifying a new row, not guessing. */
+ * Extending it means verifying a new row, not guessing one. */
 
 typedef enum bsrc_known_kind {
     BSRC_KNOWN_TARBALL, /* `location` is a tarball URL */
@@ -80,5 +80,10 @@ extern const size_t BSRC_KNOWN_VERSION_COUNT;
  * bsrc_add_from_git(). `progress`/`user_data` go to net_download(); ignored for git. */
 nhp_err bsrc_add_known(const bsrc_known_version *entry, net_progress_fn progress, void *user_data,
                        char **out_version);
+
+/* True for a version hand-confirmed not to build with any built-in
+ * recipe (docs/version-errors.md), e.g. for the Sources/Instances
+ * screens to flag red. Unrelated versions (and variants) are false. */
+bool bsrc_known_broken(const char *version);
 
 #endif /* NHPM_SOURCES_H */

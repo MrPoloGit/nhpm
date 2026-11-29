@@ -253,7 +253,7 @@ a new one, different instances using different versions, and deleting versions y
 | Local folder | copy a NetHack source folder the user already has | [x] `bsrc_add_from_folder()` |
 | Tarball | extract `nethack-367-src.tgz` or similar (path checks on every entry) | [x] `bsrc_add_from_tarball()` / `bsrc_extract_tarball_checked()` |
 | Git | `git clone --depth 1 --branch <tag>` for a release tag, or a branch for development versions | [x] `bsrc_add_from_git()` |
-| Known versions | a hand-verified catalog (3.4.3, 3.6.7, 5.0.0) that downloads/clones and registers in one step | [x] `bsrc_add_known()` (not in the original spec; added since, see `ui-progress.md` F7) |
+| Known versions | a hand-verified catalog (every 3.0.x-3.6.x release, plus 5.0.0); tick as many as wanted and download/clone the whole batch in one step | [x] `bsrc_add_known()` (not in the original spec; added since, see `ui-progress.md` F7) |
 
 nhpm does not ship NetHack sources, and the git option depends on the user's network. In
 every case the version is read from the source itself, the files are copied into
@@ -438,6 +438,13 @@ recipe would have no real source to build or verify against. If a genuine 3.7 so
 surfaces, `custom` with the same hints-file/`fetch-lua`/`CC` shape as `nethack-3.6-linux`
 covers it without needing a new built-in recipe.
 
+The New-instance build-recipe popup (13.9 F2) uses this same verified-for-which-version
+mapping to put the right recipe first: `nethack-3.4-unix` for 3.3.1-3.4.3, `nethack-3.6-linux`
+for any 3.6.x, `nethack-5.0-linux` for exact 5.0.0, `custom` for everything else -- notably
+3.0.x-3.2.x and 3.3.0, each broken a different way against a modern toolchain
+([version-errors.md](version-errors.md)) rather than just needing a flag like 3.3.1-3.4.3 do.
+It's a default, not a lock: every option is still one arrow-key away.
+
 `PREFIX` has to be passed to the build step too, not just install: `HACKDIR` (the data
 directory the game looks for at runtime) is derived from `PREFIX` and baked into the compiled
 binary at build time, so a `make install PREFIX=X` after a plain `make all` produces a binary
@@ -449,15 +456,15 @@ GCC/glibc reject NetHack's own old K&R-style empty-parameter externs (`srand48()
 `<stdlib.h>`/`<unistd.h>`. `CC='cc -std=gnu89 ...'` (not `CFLAGS`, so it layers on top of a
 hints file's own `CFLAGS` instead of replacing it) relaxes that back to pre-C99 rules, which is
 all `nethack-3.6-linux` needs -- its hints file already sets everything else a modern Linux
-build needs. `nethack-3.4-unix` needs three more, because 3.4.3 predates
+build needs. `nethack-3.4-unix` needs three more, because 3.3.1-3.4.3 all predate
 the per-OS hints-file mechanism those recipes use: `-DLINUX` (`win/tty/termcap.c` has its own
-redundant `extern char *tparm()`, guarded by `#ifndef LINUX`, that conflicts with `curses.h`'s
-real variadic one -- unlike the empty-parameter externs, gnu89 doesn't relax this one), both of
-which `sys/unix/hints/linux` sets for 3.6+, as does `WINTTYLIB` (the default `-ltermlib`
-doesn't exist on modern systems; `Makefile.src`'s own comments name `-lncurses` as the Linux
-choice), and `CHOWN`/`CHGRP` (both default to setting up a shared, multi-user `games`-group
-install that `Makefile.top` documents overriding to `true`; nhpm always installs into one
-instance's own private folder, so that setup is never wanted).
+redundant `extern char *tparm()`, guarded by `#ifndef LINUX` starting in 3.3.1, that conflicts
+with `curses.h`'s real variadic one -- unlike the empty-parameter externs, gnu89 doesn't relax
+this one), both of which `sys/unix/hints/linux` sets for 3.6+, as does `WINTTYLIB` (the default
+`-ltermlib` doesn't exist on modern systems; `Makefile.src`'s own comments name `-lncurses` as
+the Linux choice), and `CHOWN`/`CHGRP` (both default to setting up a shared, multi-user
+`games`-group install that `Makefile.top` documents overriding to `true`; nhpm always installs
+into one instance's own private folder, so that setup is never wanted).
 
 `nethack-5.0-linux` needs none of this: NetHack 5.0 (the rewrite the 3.7 line actually shipped
 as) is actively maintained and its `linux.500` hints file already targets current glibc
@@ -481,11 +488,20 @@ returns `NHP_EINVAL` for `custom`. Setting `custom_commands` itself can be done 
 hand-editing `instance.conf` or from the Build screen's own `c` key (`ui-progress.md` F6).
 
 `nethack-3.6-linux`, `nethack-3.4-unix` and `nethack-5.0-linux` are all verified end to end
-against their real sources (NetHack-3.6.7_Released, the official 3.4.3 tarball, and
+against one real source each (NetHack-3.6.7_Released, the official 3.4.3 tarball, and
 NetHack-5.0.0_Released): the built `nethack` binary installs to `<install_dir>/games/nethack`
 (a wrapper script that `cd`s into `<install_dir>/games/lib/nethackdir` before running the real
 binary; Play runs this wrapper, not the binary directly), and a captured run through character
 creation completes cleanly on all three.
+
+The wider ranges `suggest_recipe()` (13.9 F2) suggests them for -- the rest of 3.6.x, and
+3.3.1-3.4.2 -- are checked to a lower bar: each was actually fetched and built with the exact
+same recipe commands and confirmed to produce a working `<install_dir>/games/nethack`, but not
+individually played through character creation the way 3.6.7/3.4.3/5.0.0 were.
+
+Errors that come from the NetHack source/toolchain rather than nhpm itself (e.g. a harmless
+`doc/tmac.n` warning during the `Guidebook` build step) are tracked in
+[version-errors.md](version-errors.md) instead of here.
 
 - [x] Build output streams into the Build screen and is saved to `build.log`; `s` there
       exports a copy to a file you name, for sharing a failure without digging through the
@@ -508,6 +524,8 @@ active_instance = 367-colorful
 last_screen     = p
 db_filter       = v:3.6
 db_sort         = rating:desc
+src_sort        = instances:desc
+inst_sort       = created:desc
 library_folded  = 485,397
 ```
 
@@ -521,6 +539,12 @@ library_folded  = 485,397
 - [x] `db_filter`/`db_sort` (Database's own search text and sort column+direction) are
       persisted the same way, written by `scr_db.c` after a search commits or `s`/`S` is
       pressed, and restored once per process the first time the Database screen is entered.
+- [x] `src_sort` (Sources' own sort column+direction -- it has no persisted filter, unlike
+      Database) is written by `scr_sources.c` after `s`/`S`, same restore-once-per-process
+      shape.
+- [x] `inst_sort` (Instances' own sort column+direction) is written by `scr_instances.c` after
+      `s`/`S`, same shape again; its `v`/`b` version/built filters are session-only, like
+      Sources' own filter.
 - [x] `library_folded` -- the Library screen's own **f** key collapses the selected row's
       patch down to just its named row (appending `(+)` to the version column, same glyph
       Database's own "all versions off" uses), comma-separated ids persisted the same way as
@@ -1060,9 +1084,29 @@ names (F2 Instances, etc.) only as stable labels.
 The Snapshots dialog lists snapshots with date and label; **Enter** restores, **x** deletes,
 **a** adds a new one.
 
+**n**'s "Base source" popup (Managed) lists base sources by version, not `bsrc_list()`'s own
+arbitrary directory order, and scrolls (`ui_show_popup_menu()`, widgets.c) once the catalog
+outgrows the window -- both matter more now that 9.2's known-versions catalog alone can add
+34 of them. A `bsrc_known_broken()` version (13.9's red Version column on Sources, same list)
+shows the same way here: red text, not a separate marker, so the warning reads the same
+picking a source as it does looking at the list it came from. The build-recipe popup right
+after it (both Managed and Linked) puts whichever of 10.6's three built-in recipes is actually
+verified for that version first, so Enter without moving picks it; anything without one
+(9.2's 3.0.x-3.3.x sources, say) leaves `custom` first instead.
+
 **/** searches name/version/recipe/notes (plain words, all must match) and hides everything
 that doesn't -- there's no J/K-style reordering here, so unlike Patches (13.9 below) a true
 filter has no ambiguous "real position" to worry about.
+
+**s**/**S** sort by name, last played, created or version (13.9's common next-column/
+reverse); never-played instances always sort last regardless of direction, same reasoning as
+Database's own unrated-last rating. **v** filters to one base version at a time, picked from
+a popup of the versions actually in use (or "All versions" to clear it). **b** cycles a
+built-status filter: all, not built, out of date, built.
+
+An instance built on a hand-confirmed-broken version (same `bsrc_known_broken()` as Sources'
+own Version column, [version-errors.md](version-errors.md)) shows its Version column in red
+-- a heads-up that a rebuild will fail, not a statement about the instance itself.
 
 **F3: Database**
 
@@ -1149,6 +1193,18 @@ once the build has succeeded.
 **/** searches version/origin (plain words, all must match) and hides everything that
 doesn't, same as Instances above; no `n`/`N` next-match keys, since `n` is already Known
 version here and there's no second free letter to pair with it.
+
+**n** opens the known-versions catalog as a checklist, not a single pick: **Space** ticks
+as many rows as wanted, **Enter** downloads/clones every ticked one in turn and reports one
+combined result ("added 3.0.0, 3.1.0; could not add 5.0.0: ..."). Canceling one download
+(Esc) or quitting (`q`) stops the batch instead of continuing through the rest of the ticked
+list. A hand-confirmed-broken entry (`bsrc_known_broken()`, [version-errors.md](version-errors.md))
+shows in red here too, before you even tick it, not just in the Version column below once
+it's downloaded.
+
+The Version column shows a hand-confirmed-broken version in red the same way -- it's still a
+perfectly good source to keep around (diffing against, say), just not one any built-in
+recipe can build today.
 
 ### 13.10 Search syntax (Database and Library)
 

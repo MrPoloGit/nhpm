@@ -454,7 +454,7 @@ bool ui_resolve_conflict(ui_app *app, inst_instance *inst, size_t index,
         (void)snprintf(title, sizeof(title), "%s %s does not apply cleanly", conflict->patch_id,
                        conflict->patch_version);
         size_t choice = NHP_ARRAY_LEN(OPTIONS) - 1; /* Esc behaves like Cancel */
-        (void)ui_show_popup_menu(app, title, OPTIONS, NHP_ARRAY_LEN(OPTIONS), &choice,
+        (void)ui_show_popup_menu(app, title, OPTIONS, NHP_ARRAY_LEN(OPTIONS), NULL, &choice,
                                  current_screen(app)->draw);
 
         if (choice == 1) { /* View */

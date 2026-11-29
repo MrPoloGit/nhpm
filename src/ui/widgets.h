@@ -89,11 +89,18 @@ bool ui_confirm(ui_app *app, const char *message, void (*redraw)(ui_app *app));
  * dedicated screen (12.5). Up/Down/k/j/PgUp/PgDn/Home/End scroll; Esc/Enter/q closes. */
 void ui_show_text_dialog(ui_app *app, const char *title, const char *text);
 
-/* A small bordered popup menu, floating over the screen via panelw,
- * centered and sized to its longest option. Up/Down/k/j move; Enter
- * selects (*out_index set, true); Esc cancels (false, untouched). */
+/* A small bordered popup menu, scrolling via ui_list once `count`
+ * outgrows it. Enter selects (*out_index set, true); Esc cancels.
+ * `marked` (size `count`, or NULL) colors a row's text red, unselected. */
 bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *options, size_t count,
-                        size_t *out_index, void (*redraw)(ui_app *app));
+                        const bool *marked, size_t *out_index, void (*redraw)(ui_app *app));
+
+/* Like ui_show_popup_menu(), but Space toggles a row's check instead of
+ * picking it outright. `checked` holds the result on Enter (true), or
+ * stays untouched on Esc (false); `marked` colors a row's text red. */
+bool ui_show_popup_checklist(ui_app *app, const char *title, const char *const *options,
+                             size_t count, const bool *marked, bool *checked,
+                             void (*redraw)(ui_app *app));
 
 /* A floating, panel-backed text box (every text input in the UI uses this,
  * not the status line) -- for free text (a name, path, git tag). `out` is

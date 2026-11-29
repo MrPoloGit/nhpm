@@ -337,8 +337,39 @@ void ui_show_text_dialog(ui_app *app, const char *title, const char *text)
     free(lines);
 }
 
+/* Wraps `options`/`marked` so ui_show_popup_menu() can hand ui_list_draw()
+ * a plain (non-const) user_data pointer without casting constness away
+ * (style.md 6.5) -- same reasoning as checklist_draw_ctx below. */
+typedef struct menu_draw_ctx {
+    const char *const *options;
+    const bool *marked; /* NULL, or size count: true colors that row red */
+    bool monochrome;
+} menu_draw_ctx;
+
+// cppcheck-suppress-begin constParameterCallback -- must match ui_list_draw_row_fn's signature
+static void draw_menu_row(WINDOW *win, int y, int width, size_t index, bool selected,
+                          void *user_data)
+// cppcheck-suppress-end constParameterCallback
+{
+    const menu_draw_ctx *ctx = user_data;
+    bool colorize = !ctx->monochrome && !selected && ctx->marked != NULL && ctx->marked[index];
+    if (selected) {
+        (void)wattron(win, A_REVERSE);
+    }
+    if (colorize) {
+        (void)wattron(win, COLOR_PAIR(UI_COLOR_ERROR));
+    }
+    (void)mvwaddnstr(win, y, 1, ctx->options[index], width);
+    if (colorize) {
+        (void)wattroff(win, COLOR_PAIR(UI_COLOR_ERROR));
+    }
+    if (selected) {
+        (void)wattroff(win, A_REVERSE);
+    }
+}
+
 bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *options, size_t count,
-                        size_t *out_index, void (*redraw)(ui_app *app))
+                        const bool *marked, size_t *out_index, void (*redraw)(ui_app *app))
 {
     if (count == 0) {
         return false;
@@ -360,9 +391,8 @@ bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *optio
     if (win_width > max_x) {
         win_width = max_x;
     }
-    /* No scrolling: every caller picks from a handful of options, well under
-     * the 80x24 minimum terminal (section 13.11). Revisit if a caller ever
-     * needs more rows than that. */
+    /* Scrolls via ui_list below once count outgrows the window -- a
+     * known-versions-sized list (docs/features.md 9.2) easily can. */
     int win_height = (int)count + 2;
     if (win_height > max_y) {
         win_height = max_y;
@@ -390,7 +420,10 @@ bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *optio
         return false;
     }
 
-    size_t selected = 0;
+    ui_list list;
+    ui_list_init(&list);
+    int visible = win_height - 2;
+    menu_draw_ctx ctx = {.options = options, .marked = marked, .monochrome = app->monochrome};
     bool committed = false;
     app->text_input_active = true;
     for (;;) {
@@ -402,17 +435,7 @@ bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *optio
 
         (void)werase(win);
         ui_draw_panel(win, title);
-        int visible = win_height - 2;
-        for (int i = 0; i < visible && (size_t)i < count; i++) {
-            bool row_selected = ((size_t)i == selected);
-            if (row_selected) {
-                (void)wattron(win, A_REVERSE);
-            }
-            (void)mvwaddnstr(win, i + 1, 1, options[i], win_width - 2);
-            if (row_selected) {
-                (void)wattroff(win, A_REVERSE);
-            }
-        }
+        ui_list_draw(&list, win, 1, visible, win_width - 2, count, draw_menu_row, &ctx);
         /* update_panels(), not wnoutrefresh(win) directly -- the panel
          * library owns compositing the stack into the virtual screen. */
         (void)update_panels();
@@ -424,15 +447,19 @@ bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *optio
             continue;
         }
         if (ch == KEY_UP || ch == L'k') {
-            if (selected > 0) {
-                selected--;
-            }
+            ui_list_move(&list, -1, count, visible);
             continue;
         }
         if (ch == KEY_DOWN || ch == L'j') {
-            if (selected + 1 < count) {
-                selected++;
-            }
+            ui_list_move(&list, 1, count, visible);
+            continue;
+        }
+        if (ch == KEY_PPAGE) {
+            ui_list_move(&list, -visible, count, visible);
+            continue;
+        }
+        if (ch == KEY_NPAGE) {
+            ui_list_move(&list, visible, count, visible);
             continue;
         }
         if (ch == L'\n' || ch == KEY_ENTER) {
@@ -456,8 +483,176 @@ bool ui_show_popup_menu(ui_app *app, const char *title, const char *const *optio
     (void)doupdate();
 
     if (committed && out_index != NULL) {
-        *out_index = selected;
+        *out_index = list.selected;
     }
+    return committed;
+}
+
+/* draw_row for ui_show_popup_checklist()'s ui_list_draw() call below --
+ * `user_data` is the checklist_draw_ctx carrying the real options/checked
+ * arrays ui_list_draw_row_fn's own signature has no room for. */
+typedef struct checklist_draw_ctx {
+    const char *const *options;
+    const bool *checked;
+    const bool *marked; /* NULL, or size count: true colors that row red */
+    bool monochrome;
+} checklist_draw_ctx;
+
+// cppcheck-suppress-begin constParameterCallback -- must match ui_list_draw_row_fn's signature
+static void draw_checklist_row(WINDOW *win, int y, int width, size_t index, bool selected,
+                               void *user_data)
+// cppcheck-suppress-end constParameterCallback
+{
+    const checklist_draw_ctx *ctx = user_data;
+    bool colorize = !ctx->monochrome && !selected && ctx->marked != NULL && ctx->marked[index];
+    char line[256];
+    (void)snprintf(line, sizeof(line), "[%c] %s", ctx->checked[index] ? 'x' : ' ',
+                   ctx->options[index]);
+    if (selected) {
+        (void)wattron(win, A_REVERSE);
+    }
+    if (colorize) {
+        (void)wattron(win, COLOR_PAIR(UI_COLOR_ERROR));
+    }
+    (void)mvwaddnstr(win, y, 1, line, width);
+    if (colorize) {
+        (void)wattroff(win, COLOR_PAIR(UI_COLOR_ERROR));
+    }
+    if (selected) {
+        (void)wattroff(win, A_REVERSE);
+    }
+}
+
+bool ui_show_popup_checklist(ui_app *app, const char *title, const char *const *options,
+                             size_t count, const bool *marked, bool *checked,
+                             void (*redraw)(ui_app *app))
+{
+    if (count == 0) {
+        return false;
+    }
+
+    size_t max_len = strlen(title);
+    for (size_t i = 0; i < count; i++) {
+        size_t len = strlen(options[i]) + 4; /* "[x] " prefix */
+        if (len > max_len) {
+            max_len = len;
+        }
+    }
+
+    int max_y = 0;
+    int max_x = 0;
+    getmaxyx(stdscr, max_y, max_x);
+
+    int win_width = (int)max_len + 4; /* border + one space padding each side */
+    if (win_width > max_x) {
+        win_width = max_x;
+    }
+    /* Unlike ui_show_popup_menu(), reserves a hint line and scrolls via
+     * ui_list -- a known-versions catalog (docs/features.md 9.2) can
+     * easily outgrow the 80x24 minimum terminal (13.11). */
+    int win_height = (int)count + 3;
+    if (win_height > max_y) {
+        win_height = max_y;
+    }
+    if (win_width < 3 || win_height < 4) {
+        return false; /* terminal too small to show anything useful */
+    }
+
+    int start_y = (max_y - win_height) / 2;
+    int start_x = (max_x - win_width) / 2;
+    if (start_y < 0) {
+        start_y = 0;
+    }
+    if (start_x < 0) {
+        start_x = 0;
+    }
+
+    WINDOW *win = newwin(win_height, win_width, start_y, start_x);
+    if (win == NULL) {
+        return false;
+    }
+    PANEL *panel = new_panel(win);
+    if (panel == NULL) {
+        (void)delwin(win);
+        return false;
+    }
+
+    bool *work = malloc(count * sizeof(*work));
+    if (work == NULL) {
+        (void)del_panel(panel);
+        (void)delwin(win);
+        return false;
+    }
+    memcpy(work, checked, count * sizeof(*work));
+
+    ui_list list;
+    ui_list_init(&list);
+    int visible = win_height - 3; /* top/bottom border + the hint line */
+    checklist_draw_ctx ctx = {
+        .options = options, .checked = work, .marked = marked, .monochrome = app->monochrome};
+
+    bool committed = false;
+    app->text_input_active = true;
+    for (;;) {
+        if (redraw != NULL) {
+            redraw(app);
+        }
+
+        (void)werase(win);
+        ui_draw_panel(win, title);
+        ui_list_draw(&list, win, 1, visible, win_width - 2, count, draw_checklist_row, &ctx);
+        (void)mvwaddnstr(win, win_height - 2, 1, "Space toggle  Enter confirm  Esc cancel",
+                         win_width - 2);
+        (void)update_panels();
+        (void)doupdate();
+
+        wint_t ch = 0;
+        int r = wget_wch(stdscr, &ch);
+        if (r == KEY_CODE_YES && (ch == KEY_RESIZE || ch == KEY_MOUSE)) {
+            continue;
+        }
+        if (ch == KEY_UP || ch == L'k') {
+            ui_list_move(&list, -1, count, visible);
+            continue;
+        }
+        if (ch == KEY_DOWN || ch == L'j') {
+            ui_list_move(&list, 1, count, visible);
+            continue;
+        }
+        if (ch == KEY_PPAGE) {
+            ui_list_move(&list, -visible, count, visible);
+            continue;
+        }
+        if (ch == KEY_NPAGE) {
+            ui_list_move(&list, visible, count, visible);
+            continue;
+        }
+        if (ch == L' ') {
+            work[list.selected] = !work[list.selected];
+            continue;
+        }
+        if (ch == L'\n' || ch == KEY_ENTER) {
+            committed = true;
+            break;
+        }
+        if (ch == 27) { /* Esc */
+            break;
+        }
+    }
+    app->text_input_active = false;
+
+    (void)del_panel(panel);
+    (void)delwin(win);
+    if (redraw != NULL) {
+        redraw(app);
+    }
+    (void)update_panels();
+    (void)doupdate();
+
+    if (committed) {
+        memcpy(checked, work, count * sizeof(*work));
+    }
+    free(work);
     return committed;
 }
 

@@ -8,6 +8,7 @@
 #include "mkpatch.h"
 #include "sources.h"
 #include "stack.h"
+#include "version.h"
 #include "widgets.h"
 
 #include <curses.h>
@@ -30,8 +31,171 @@ static char g_filter[256] = "";
 static const inst_instance **g_visible = NULL;
 static size_t g_visible_count = 0;
 
-/* Against name/source/recipe/notes. Keeps the same instance selected if
- * it's still visible, instead of snapping to the top on every keystroke. */
+/* Sort columns (13.9's common "s/S next sort column/reverse", same shape
+ * as scr_db.c/scr_sources.c). NONE keeps inst_list()'s own order. */
+typedef enum inst_sort_col {
+    INST_SORT_NONE = 0,
+    INST_SORT_NAME,
+    INST_SORT_LAST_PLAYED,
+    INST_SORT_CREATED,
+    INST_SORT_VERSION,
+    INST_SORT_COUNT
+} inst_sort_col;
+
+static inst_sort_col g_sort_col = INST_SORT_NONE;
+static bool g_sort_desc = false;
+
+static const char *const INST_SORT_NAMES[INST_SORT_COUNT] = {"none", "name", "last-played",
+                                                              "created", "version"};
+
+/* Two more real filters besides "/" above: which build status to show,
+ * and which base version. Session-only, same as "/" -- not persisted
+ * (file-formats.md 4's ui-state has no inst_filter, matching Sources). */
+typedef enum built_filter {
+    BUILT_FILTER_ALL = 0,
+    BUILT_FILTER_NOT_BUILT,
+    BUILT_FILTER_STALE,
+    BUILT_FILTER_BUILT,
+    BUILT_FILTER_COUNT
+} built_filter;
+
+static const char *const BUILT_FILTER_NAMES[BUILT_FILTER_COUNT] = {"all", "not built",
+                                                                    "out of date", "built"};
+
+static built_filter g_built_filter = BUILT_FILTER_ALL;
+static char g_version_filter[32] = ""; /* "" = no filter (every version) */
+
+/* Shared by built_column()/built_color() below and the "built" filter. */
+typedef enum built_state {
+    BUILT_NONE = 0, /* never built */
+    BUILT_STALE,    /* built, but patches changed since */
+    BUILT_OK,       /* built and current */
+} built_state;
+
+static built_state instance_built_state(const inst_instance *inst)
+{
+    if (inst->last_built[0] == '\0') {
+        return BUILT_NONE;
+    }
+    return build_is_stale(inst) ? BUILT_STALE : BUILT_OK;
+}
+
+static bool matches_built_filter(const inst_instance *inst, built_filter filter)
+{
+    switch (filter) {
+        case BUILT_FILTER_NOT_BUILT:
+            return instance_built_state(inst) == BUILT_NONE;
+        case BUILT_FILTER_STALE:
+            return instance_built_state(inst) == BUILT_STALE;
+        case BUILT_FILTER_BUILT:
+            return instance_built_state(inst) == BUILT_OK;
+        case BUILT_FILTER_ALL:
+        default:
+            return true;
+    }
+}
+
+/* Numeric when both sides parse as a real NetHack version (major >= 0);
+ * falls back to a plain text compare for a variant's non-N.N.N string
+ * (9.3), same reasoning as scr_sources.c's own cmp_versions(). */
+static int cmp_versions(const char *a, const char *b)
+{
+    ver_version va;
+    ver_version vb;
+    (void)ver_parse(a, &va);
+    (void)ver_parse(b, &vb);
+    int cmp;
+    if (va.major < 0 || vb.major < 0) {
+        cmp = strcasecmp(a, b);
+    } else if (va.major != vb.major) {
+        cmp = (va.major < vb.major) ? -1 : 1;
+    } else if (va.minor != vb.minor) {
+        cmp = (va.minor < vb.minor) ? -1 : 1;
+    } else {
+        cmp = (va.patch < vb.patch) ? -1 : (va.patch > vb.patch ? 1 : 0);
+    }
+    ver_free(&va);
+    ver_free(&vb);
+    return cmp;
+}
+
+/* qsort() comparator for g_visible, keyed by g_sort_col/g_sort_desc (same
+ * shape as scr_db.c's cmp_entries). INST_SORT_NONE is never passed in --
+ * recompute_visible() skips the qsort() call entirely. */
+static int cmp_instances(const void *a, const void *b)
+{
+    const inst_instance *const *pa = a;
+    const inst_instance *const *pb = b;
+    const inst_instance *ia = *pa;
+    const inst_instance *ib = *pb;
+    int cmp = 0;
+    switch (g_sort_col) {
+        case INST_SORT_NAME:
+            cmp = strcasecmp(ia->name, ib->name);
+            break;
+        case INST_SORT_LAST_PLAYED: {
+            /* "never played" always sorts last, in either direction --
+             * same reasoning as scr_db.c's unrated-always-last rating. */
+            bool a_never = ia->last_played[0] == '\0';
+            bool b_never = ib->last_played[0] == '\0';
+            if (a_never != b_never) {
+                return a_never ? 1 : -1;
+            }
+            cmp = strcmp(ia->last_played, ib->last_played);
+            break;
+        }
+        case INST_SORT_CREATED:
+            cmp = strcmp(ia->created, ib->created);
+            break;
+        case INST_SORT_VERSION:
+            cmp = cmp_versions(ia->source, ib->source);
+            break;
+        default:
+            break;
+    }
+    return g_sort_desc ? -cmp : cmp;
+}
+
+/* docs/features.md 10.7: `inst_sort` in ui-state, written after s/S,
+ * same shape as scr_db.c's db_sort / scr_sources.c's src_sort. */
+static void save_sort_state(void)
+{
+    char value[32];
+    (void)snprintf(value, sizeof(value), "%s:%s", INST_SORT_NAMES[g_sort_col],
+                   g_sort_desc ? "desc" : "asc");
+    (void)cfg_set_ui_state("inst_sort", value);
+}
+
+/* Loaded once per process, same restore-once shape as scr_db.c/scr_sources.c. */
+static void restore_sort_state_once(void)
+{
+    static bool restored = false;
+    if (restored) {
+        return;
+    }
+    restored = true;
+
+    char *sort = cfg_get_ui_state("inst_sort");
+    if (sort == NULL) {
+        return;
+    }
+    char *colon = strchr(sort, ':');
+    if (colon != NULL) {
+        *colon = '\0';
+        g_sort_desc = str_eq(colon + 1, "desc");
+    }
+    for (size_t i = 0; i < INST_SORT_COUNT; i++) {
+        if (str_eq(sort, INST_SORT_NAMES[i])) {
+            g_sort_col = (inst_sort_col)i;
+            break;
+        }
+    }
+    free(sort);
+}
+
+/* Against name/source/recipe/notes, then the version/built filters above.
+ * Keeps the same instance selected if it's still visible, instead of
+ * snapping to the top on every keystroke. */
 static void recompute_visible(void)
 {
     const inst_instance *kept = (g_visible_count > 0 && g_list.selected < g_visible_count)
@@ -46,9 +210,19 @@ static void recompute_visible(void)
     for (size_t i = 0; i < g_count; i++) {
         const char *fields[] = {g_instances[i].name, g_instances[i].source, g_instances[i].recipe,
                                 g_instances[i].notes};
-        if (str_matches_all_words(g_filter, fields, 4)) {
-            g_visible[g_visible_count++] = &g_instances[i];
+        if (!str_matches_all_words(g_filter, fields, 4)) {
+            continue;
         }
+        if (g_version_filter[0] != '\0' && !str_eq(g_instances[i].source, g_version_filter)) {
+            continue;
+        }
+        if (!matches_built_filter(&g_instances[i], g_built_filter)) {
+            continue;
+        }
+        g_visible[g_visible_count++] = &g_instances[i];
+    }
+    if (g_sort_col != INST_SORT_NONE && g_visible_count > 1) {
+        qsort(g_visible, g_visible_count, sizeof(*g_visible), cmp_instances);
     }
     ui_list_init(&g_list);
     if (kept != NULL) {
@@ -75,6 +249,7 @@ static void reload(void)
 static void enter(ui_app *app)
 {
     (void)app;
+    restore_sort_state_once();
     reload();
 }
 
@@ -93,13 +268,8 @@ static void leave(ui_app *app)
 
 static void built_column(const inst_instance *inst, char *out, size_t out_size)
 {
-    if (inst->last_built[0] == '\0') {
-        (void)snprintf(out, out_size, "NOT BUILT");
-    } else if (build_is_stale(inst)) {
-        (void)snprintf(out, out_size, "out of date");
-    } else {
-        (void)snprintf(out, out_size, "built");
-    }
+    static const char *const labels[] = {"NOT BUILT", "out of date", "built"};
+    (void)snprintf(out, out_size, "%s", labels[instance_built_state(inst)]);
 }
 
 /* Same role colors as every screen's status marks (13.8): red = never
@@ -107,13 +277,8 @@ static void built_column(const inst_instance *inst, char *out, size_t out_size)
  * built but stale (patches changed since), green = ready. */
 static enum ui_color_pair built_color(const inst_instance *inst)
 {
-    if (inst->last_built[0] == '\0') {
-        return UI_COLOR_ERROR;
-    }
-    if (build_is_stale(inst)) {
-        return UI_COLOR_WARN;
-    }
-    return UI_COLOR_OK;
+    static const enum ui_color_pair colors[] = {UI_COLOR_ERROR, UI_COLOR_WARN, UI_COLOR_OK};
+    return colors[instance_built_state(inst)];
 }
 
 typedef struct row_context {
@@ -125,6 +290,7 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
 {
     const row_context *ctx = user_data;
     const inst_instance *inst = g_visible[index];
+    bool broken = bsrc_known_broken(inst->source);
 
     size_t enabled = 0;
     for (size_t i = 0; i < inst->patch_count; i++) {
@@ -145,14 +311,18 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
     const char *active_marker = str_eq(ctx->app->active_name, inst->name) ? " (active)" : "";
     const char *kind_marker = (inst->kind == INST_LINKED) ? " linked" : "";
 
-    /* Drawn in three pieces, not one string, so the middle (Built) can be
-     * colored alone -- same split every screen's status glyph uses, but
-     * with a variable-width word, so the split point is computed, not fixed. */
-    buf left;
-    buf_init(&left);
-    buf_append_fmt(&left, "%-18s %-8s %zu/%zu ", inst->name, inst->source, enabled,
-                   inst->patch_count);
-    char *left_text = buf_take(&left);
+    /* Drawn in pieces, not one string, so Version/Built can each be
+     * colored alone (name has no max width, so each split point is
+     * computed, not fixed -- same shape as scr_sources.c's own split). */
+    char name_text[280];
+    (void)snprintf(name_text, sizeof(name_text), "%-18s ", inst->name);
+    char version_text[32];
+    (void)snprintf(version_text, sizeof(version_text), "%-8s ", inst->source);
+
+    buf rest;
+    buf_init(&rest);
+    buf_append_fmt(&rest, "%zu/%zu ", enabled, inst->patch_count);
+    char *rest_text = buf_take(&rest);
 
     buf right;
     buf_init(&right);
@@ -164,26 +334,44 @@ static void draw_row(WINDOW *win, int y, int width, size_t index, bool selected,
     if (selected) {
         (void)wattron(win, A_REVERSE);
     }
-    int left_len = (int)strlen(left_text);
-    (void)mvwaddnstr(win, y, 1, left_text, width);
-    if (left_len < width) {
+    int consumed = 0;
+    (void)mvwaddnstr(win, y, 1, name_text, width);
+    consumed += (int)strlen(name_text);
+
+    if (consumed < width) {
+        if (colorize && broken) {
+            (void)wattron(win, COLOR_PAIR(UI_COLOR_ERROR));
+        }
+        (void)mvwaddnstr(win, y, 1 + consumed, version_text, width - consumed);
+        if (colorize && broken) {
+            (void)wattroff(win, COLOR_PAIR(UI_COLOR_ERROR));
+        }
+    }
+    consumed += (int)strlen(version_text);
+
+    if (consumed < width) {
+        (void)mvwaddnstr(win, y, 1 + consumed, rest_text, width - consumed);
+    }
+    consumed += (int)strlen(rest_text);
+
+    if (consumed < width) {
         if (colorize) {
             (void)wattron(win, COLOR_PAIR(built_color(inst)));
         }
-        (void)mvwaddnstr(win, y, 1 + left_len, built_padded, width - left_len);
+        (void)mvwaddnstr(win, y, 1 + consumed, built_padded, width - consumed);
         if (colorize) {
             (void)wattroff(win, COLOR_PAIR(built_color(inst)));
         }
     }
-    int built_len = (int)strlen(built_padded);
-    if (left_len + built_len < width) {
-        (void)mvwaddnstr(win, y, 1 + left_len + built_len, right_text,
-                         width - left_len - built_len);
+    consumed += (int)strlen(built_padded);
+
+    if (consumed < width) {
+        (void)mvwaddnstr(win, y, 1 + consumed, right_text, width - consumed);
     }
+    free(rest_text);
     if (selected) {
         (void)wattroff(win, A_REVERSE);
     }
-    free(left_text);
     free(right_text);
 }
 
@@ -222,8 +410,11 @@ static void draw(ui_app *app)
     if (w == NULL) {
         return;
     }
+    bool any_filter =
+        g_filter[0] != '\0' || g_version_filter[0] != '\0' || g_built_filter != BUILT_FILTER_ALL;
+
     (void)werase(w);
-    ui_draw_panel(w, g_filter[0] != '\0' ? "Instances (filtered)" : "Instances");
+    ui_draw_panel(w, any_filter ? "Instances (filtered)" : "Instances");
     int inner_width = getmaxx(w) - 2;
     (void)mvwaddnstr(w, 1, 1, "Name               Version  Patches Built        Last played",
                      inner_width);
@@ -235,13 +426,30 @@ static void draw(ui_app *app)
 
     draw_details(app);
 
+    char state[96] = "";
+    if (g_sort_col != INST_SORT_NONE) {
+        (void)snprintf(state, sizeof(state), ", sorted by %s %s", INST_SORT_NAMES[g_sort_col],
+                       g_sort_desc ? "desc" : "asc");
+    }
+    if (g_version_filter[0] != '\0') {
+        size_t len = strlen(state);
+        (void)snprintf(state + len, sizeof(state) - len, ", version %s", g_version_filter);
+    }
+    if (g_built_filter != BUILT_FILTER_ALL) {
+        size_t len = strlen(state);
+        (void)snprintf(state + len, sizeof(state) - len, ", status: %s",
+                       BUILT_FILTER_NAMES[g_built_filter]);
+    }
+
     if (g_count == 0) {
         ui_set_status(app, "no instances yet -- press n to create one");
     } else if (g_visible_count == 0) {
-        ui_set_status(app, "no instance matches \"%s\"", g_filter);
-    } else if (g_filter[0] != '\0') {
-        ui_set_status(app, "%zu of %zu instance%s, filtered", g_visible_count, g_count,
-                      g_count == 1 ? "" : "s");
+        ui_set_status(app, "no instance matches the current filter%s", state);
+    } else if (any_filter) {
+        ui_set_status(app, "%zu of %zu instance%s, filtered%s", g_visible_count, g_count,
+                      g_count == 1 ? "" : "s", state);
+    } else {
+        ui_set_status(app, "%zu instance%s%s", g_count, g_count == 1 ? "" : "s", state);
     }
 }
 
@@ -263,13 +471,50 @@ static const char *const KIND_OPTIONS[] = {
     "Linked (point at an existing folder)",
 };
 
-static const char *pick_recipe(ui_app *app)
+/* Which of RECIPE_OPTIONS has a verified recipe for `version` (10.6:
+ * 3.3.1-3.4.3, any 3.6.x, exact 5.0.0); "custom" otherwise -- notably
+ * 3.0.x-3.2.x and 3.3.0, each build-broken its own way (version-errors.md). */
+static const char *suggest_recipe(const char *version)
 {
+    if (version == NULL) {
+        return "custom";
+    }
+    ver_version v;
+    (void)ver_parse(version, &v);
+    const char *suggestion = "custom";
+    bool is_34x_era = v.major == 3 && (v.minor == 4 || (v.minor == 3 && v.patch == 1));
+    if (!v.is_variant && is_34x_era) {
+        suggestion = "nethack-3.4-unix";
+    } else if (!v.is_variant && v.major == 3 && v.minor == 6) {
+        suggestion = "nethack-3.6-linux";
+    } else if (!v.is_variant && v.major == 5 && v.minor == 0 && v.patch == 0) {
+        suggestion = "nethack-5.0-linux";
+    }
+    ver_free(&v);
+    return suggestion;
+}
+
+/* `version` (NULL if unknown, e.g. a Linked folder whose patchlevel.h
+ * couldn't be read) moves suggest_recipe()'s guess to the top, so Enter
+ * without moving picks it; the other three stay reachable below it. */
+static const char *pick_recipe(ui_app *app, const char *version)
+{
+    size_t count = sizeof(RECIPE_OPTIONS) / sizeof(RECIPE_OPTIONS[0]);
+    const char *suggested = suggest_recipe(version);
+
+    const char *ordered[sizeof(RECIPE_OPTIONS) / sizeof(RECIPE_OPTIONS[0])];
+    size_t n = 0;
+    ordered[n++] = suggested;
+    for (size_t i = 0; i < count; i++) {
+        if (!str_eq(RECIPE_OPTIONS[i], suggested)) {
+            ordered[n++] = RECIPE_OPTIONS[i];
+        }
+    }
+
     size_t recipe_index = 0;
     bool picked_recipe =
-        ui_show_popup_menu(app, "Build recipe", RECIPE_OPTIONS,
-                           sizeof(RECIPE_OPTIONS) / sizeof(RECIPE_OPTIONS[0]), &recipe_index, draw);
-    return picked_recipe ? RECIPE_OPTIONS[recipe_index] : "custom";
+        ui_show_popup_menu(app, "Build recipe", ordered, n, NULL, &recipe_index, draw);
+    return picked_recipe ? ordered[recipe_index] : "custom";
 }
 
 /* docs/features.md 10.5's "New", Linked half: points at an existing
@@ -284,7 +529,11 @@ static void do_new_linked(ui_app *app, const char *name)
         return;
     }
 
-    const char *recipe = pick_recipe(app);
+    ver_version v = {0}; /* ver_read_patchlevel() leaves *out untouched on failure */
+    char *version_hint = (ver_read_patchlevel(folder, &v) == NHP_OK) ? ver_format(&v) : NULL;
+    ver_free(&v);
+    const char *recipe = pick_recipe(app, version_hint);
+    free(version_hint);
 
     inst_instance inst;
     nhp_err err = inst_link(name, folder, recipe, &inst);
@@ -311,20 +560,38 @@ static void do_new_managed(ui_app *app, const char *name)
         bsrc_list_free(srcs, src_count);
         return;
     }
+    /* bsrc_list() returns readdir()'s own (effectively arbitrary) order;
+     * the picker should read by version regardless, same as do_pick_
+     * version_filter()'s own sorted popup below. */
+    for (size_t i = 0; i < src_count; i++) {
+        for (size_t j = i + 1; j < src_count; j++) {
+            if (cmp_versions(srcs[i].version, srcs[j].version) > 0) {
+                bsrc_source tmp = srcs[i];
+                srcs[i] = srcs[j];
+                srcs[j] = tmp;
+            }
+        }
+    }
 
     const char **src_options = malloc(src_count * sizeof(*src_options));
-    if (src_options == NULL) {
+    bool *src_broken = malloc(src_count * sizeof(*src_broken));
+    if (src_options == NULL || src_broken == NULL) {
+        free(src_options);
+        free(src_broken);
         bsrc_list_free(srcs, src_count);
         ui_set_status(app, "out of memory");
         return;
     }
     for (size_t i = 0; i < src_count; i++) {
         src_options[i] = srcs[i].version;
+        src_broken[i] = bsrc_known_broken(srcs[i].version);
     }
     size_t src_index = 0;
     bool picked_source =
-        ui_show_popup_menu(app, "Base source", src_options, src_count, &src_index, draw);
+        ui_show_popup_menu(app, "Base source", src_options, src_count, src_broken, &src_index,
+                           draw);
     free(src_options);
+    free(src_broken);
     if (!picked_source) {
         bsrc_list_free(srcs, src_count);
         ui_set_status(app, "cancelled");
@@ -334,7 +601,7 @@ static void do_new_managed(ui_app *app, const char *name)
     (void)snprintf(version, sizeof(version), "%s", srcs[src_index].version);
     bsrc_list_free(srcs, src_count);
 
-    const char *recipe = pick_recipe(app);
+    const char *recipe = pick_recipe(app, version);
 
     inst_instance inst;
     nhp_err err = inst_new(name, version, recipe, &inst);
@@ -360,7 +627,8 @@ static void do_new(ui_app *app)
     size_t kind_index = 0;
     bool picked_kind =
         ui_show_popup_menu(app, "Kind", KIND_OPTIONS,
-                           sizeof(KIND_OPTIONS) / sizeof(KIND_OPTIONS[0]), &kind_index, draw);
+                           sizeof(KIND_OPTIONS) / sizeof(KIND_OPTIONS[0]), NULL, &kind_index,
+                           draw);
     bool linked = picked_kind && kind_index == 1;
 
     if (linked) {
@@ -875,6 +1143,73 @@ static void do_search(ui_app *app)
     recompute_visible();
 }
 
+/* 'v': pick one base version to filter to, or "All" to clear it -- from
+ * the versions actually present among current instances, same kind of
+ * popup as do_new_managed()'s own "Base source" picker above. */
+static void do_pick_version_filter(ui_app *app)
+{
+    if (g_count == 0) {
+        ui_set_status(app, "no instances yet");
+        return;
+    }
+
+    char **distinct = malloc(g_count * sizeof(*distinct));
+    const char **options = malloc((g_count + 1) * sizeof(*options));
+    if (distinct == NULL || options == NULL) {
+        free(distinct);
+        free(options);
+        ui_set_status(app, "out of memory");
+        return;
+    }
+    size_t distinct_count = 0;
+    for (size_t i = 0; i < g_count; i++) {
+        bool seen = false;
+        for (size_t j = 0; j < distinct_count; j++) {
+            if (str_eq(distinct[j], g_instances[i].source)) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            distinct[distinct_count++] = g_instances[i].source;
+        }
+    }
+    for (size_t i = 0; i < distinct_count; i++) {
+        for (size_t j = i + 1; j < distinct_count; j++) {
+            if (cmp_versions(distinct[i], distinct[j]) > 0) {
+                char *tmp = distinct[i];
+                distinct[i] = distinct[j];
+                distinct[j] = tmp;
+            }
+        }
+    }
+
+    options[0] = "All versions";
+    for (size_t i = 0; i < distinct_count; i++) {
+        options[i + 1] = distinct[i];
+    }
+
+    size_t index = 0;
+    bool picked = ui_show_popup_menu(app, "Filter by version", options, distinct_count + 1, NULL,
+                                     &index, draw);
+    if (picked) {
+        (void)snprintf(g_version_filter, sizeof(g_version_filter), "%s",
+                       (index == 0) ? "" : distinct[index - 1]);
+        recompute_visible();
+    }
+    free(distinct);
+    free(options);
+}
+
+/* 'b': cycles All -> Not built -> Out of date -> Built -> All. A plain
+ * cycle, not a popup, since unlike version this is a fixed small set
+ * (same shape as scr_db.c's 'v' "all versions" toggle). */
+static void cycle_built_filter(void)
+{
+    g_built_filter = (built_filter)((g_built_filter + 1) % BUILT_FILTER_COUNT);
+    recompute_visible();
+}
+
 static bool handle_key(ui_app *app, wint_t ch)
 {
     WINDOW *w = app->layout.main_win;
@@ -958,6 +1293,26 @@ static bool handle_key(ui_app *app, wint_t ch)
         ui_suspend_and_run_play(app);
         return true;
     }
+    if (ch == L's') {
+        g_sort_col = (inst_sort_col)((g_sort_col + 1) % INST_SORT_COUNT);
+        recompute_visible();
+        save_sort_state();
+        return true;
+    }
+    if (ch == L'S') {
+        g_sort_desc = !g_sort_desc;
+        recompute_visible();
+        save_sort_state();
+        return true;
+    }
+    if (ch == L'v') {
+        do_pick_version_filter(app);
+        return true;
+    }
+    if (ch == L'b') {
+        cycle_built_filter();
+        return true;
+    }
     return false;
 }
 
@@ -965,7 +1320,8 @@ const ui_screen scr_instances = {
     .name = "Instances",
     .nav_letter = 'i',
     .key_bar = "Tab/Left menu  Enter activate  n New  c Clone  r Rename  x Delete  t Snapshots  "
-               "e Export  i Import  C Combined  p Play  / Search",
+               "e Export  i Import  C Combined  p Play  / Search  s/S Sort  v Filter version  "
+               "b Filter built",
     .enter = enter,
     .leave = leave,
     .draw = draw,
